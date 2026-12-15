@@ -3,6 +3,18 @@ import { emptyStats } from './game'
 
 const CUSTOM_KEY = 'just-us-heardle-custom-songs'
 const STATS_KEY = 'just-us-heardle-stats'
+const START_OVERRIDES_KEY = 'just-us-heardle-start-overrides'
+
+export type StartOverrides = Record<string, number>
+
+export function loadStartOverrides(): StartOverrides {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(START_OVERRIDES_KEY) ?? '{}')
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0))
+  } catch { return {} }
+}
+export function saveStartOverrides(overrides: StartOverrides): void { localStorage.setItem(START_OVERRIDES_KEY, JSON.stringify(overrides)) }
 
 export function loadCustomSongs(): Song[] {
   try {
