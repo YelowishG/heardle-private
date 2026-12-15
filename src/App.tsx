@@ -9,6 +9,8 @@ import { isSong, loadCustomSongs, loadStartOverrides, loadStats, saveCustomSongs
 import { loadYouTubeApi, type YouTubePlayer } from './lib/youtube'
 import { effectiveStartSeconds } from './lib/sponsorblock'
 import { parseYouTubeTimestamp } from './lib/youtubeUrl'
+import { searchITunesSongs } from './lib/itunes'
+import { mergeSongSuggestions, type SongSuggestion } from './lib/suggestions'
 
 const BASE_SONGS = catalog as Song[]
 const BASE_GENRES = [...new Set(BASE_SONGS.map((song) => song.genre))]
@@ -63,6 +65,11 @@ export default function App() {
   const [challengeSearch, setChallengeSearch] = useState('')
   const [resultCopied, setResultCopied] = useState(false)
   const [libraryText, setLibraryText] = useState('')
+  const [libraryTab, setLibraryTab] = useState<'library' | 'bulk'>('library')
+  const [bulkText, setBulkText] = useState('')
+  const [bulkGenre, setBulkGenre] = useState('OPM')
+  const [bulkMatches, setBulkMatches] = useState<Song[]>([])
+  const [externalSuggestions, setExternalSuggestions] = useState<SongSuggestion[]>([])
   const playerRef = useRef<YouTubePlayer | null>(null)
   const playerHostRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLDivElement>(null)
@@ -75,9 +82,20 @@ export default function App() {
   const effectiveStartRef = useRef(effectiveStart)
   effectiveStartRef.current = effectiveStart
   const nextSongRef = useRef<(avoidCurrent?: boolean) => void>(() => {})
-  const suggestions = useMemo(() => searchSongs(query, songs), [query, songs])
+  const localSuggestions = useMemo(() => searchSongs(query, songs), [query, songs])
+  const suggestions = useMemo(() => mergeSongSuggestions(localSuggestions, externalSuggestions), [localSuggestions, externalSuggestions])
   const finished = round.status !== 'playing'
   const maxDuration = clipSeconds(round)
+
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (trimmed.length < 2) { setExternalSuggestions([]); return }
+    let active = true
+    const timeout = window.setTimeout(() => {
+      void searchITunesSongs(trimmed).then((results) => { if (active) setExternalSuggestions(results) }).catch(() => { if (active) setExternalSuggestions([]) })
+    }, 250)
+    return () => { active = false; window.clearTimeout(timeout) }
+  }, [query])
 
   useEffect(() => {
     loadYouTubeApi().then((YT) => {
@@ -221,6 +239,18 @@ export default function App() {
     const timestamp = parseYouTubeTimestamp(url)
     setChallengeInput((previous) => ({ ...previous, url, ...(timestamp === null ? {} : { startSeconds: String(timestamp) }) }))
   }
+  const importBulkMatches = () => {
+    const names = bulkText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+      const split = line.match(/^(.+?)\s+-\s+(.+)$/)
+      return split ? { artist: split[1].trim(), title: split[2].trim() } : null
+    }).filter((item): item is { artist: string; title: string } => Boolean(item))
+    const normalizeName = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const found = names.map((entry) => songs.find((item) => item.genre === bulkGenre && normalizeName(item.artist) === normalizeName(entry.artist) && normalizeName(item.title) === normalizeName(entry.title))
+      ?? songs.find((item) => normalizeName(item.artist) === normalizeName(entry.artist) && normalizeName(item.title) === normalizeName(entry.title))).filter((item): item is Song => Boolean(item))
+    setBulkMatches(found)
+    const unresolved = names.length - found.length
+    showToast(found.length ? `Matched ${found.length} verified catalog songs${unresolved ? `; ${unresolved} not found` : ''}. They’re ready to play.` : 'No verified catalog matches found. Import a generated song JSON file instead.')
+  }
 
   const addCustom = () => {
     const youtubeId = extractYoutubeId(customInput.url)
@@ -279,7 +309,7 @@ export default function App() {
     <footer className="footer"><span>HEARDLE <i>·</i> JUST FOR US</span><span>UNLIMITED PLAYS. NO SCOREBOARD PRESSURE.</span></footer>
 
     {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null) }}><section className="modal"><header className="modal-head"><div><div className="eyebrow">{modal === 'custom' ? 'YOUR PERSONAL CATALOG' : modal === 'challenge' ? 'SEND A MYSTERY' : 'THE RULES'}</div><h2>{modal === 'custom' ? 'My song library' : modal === 'challenge' ? 'Challenge a friend' : 'How to play'}</h2></div><button className="icon-button" onClick={() => setModal(null)}><X size={18} /></button></header>
-      {modal === 'custom' && <><p className="modal-desc">Add songs from YouTube. Your library lives in this browser and can travel as a JSON file.</p><div className="form-grid"><label className="full">YOUTUBE URL<input value={customInput.url} onChange={(e) => handleCustomUrlChange(e.target.value)} placeholder="https://youtu.be/…" /></label><label>SONG TITLE<input value={customInput.title} onChange={(e) => setCustomInput({ ...customInput, title: e.target.value })} placeholder="Song title" /></label><label>ARTIST<input value={customInput.artist} onChange={(e) => setCustomInput({ ...customInput, artist: e.target.value })} placeholder="Artist" /></label><label>GENRE<input value={customInput.genre} onChange={(e) => setCustomInput({ ...customInput, genre: e.target.value })} /></label><label>START AT (SECONDS)<input type="number" min="0" step="0.1" value={customInput.startSeconds} onChange={(e) => setCustomInput({ ...customInput, startSeconds: e.target.value })} /></label></div><button className="primary modal-primary" onClick={addCustom}><Plus size={15} /> Add song</button><div className="library-list">{customSongs.length ? customSongs.map((item) => <div className="library-item" key={item.id}><span className="song-mini"><Music2 size={15} /></span><span><b>{item.title}</b><small>{item.artist} · {item.genre}</small></span><button title="Create a challenge from this song" onClick={() => createFromSong(item)}><Copy size={14} /></button><button title="Delete song" onClick={() => { const next = customSongs.filter((candidate) => candidate.id !== item.id); setCustomSongs(next); saveCustomSongs(next) }}><X size={15} /></button></div>) : <p className="empty-state">Your collection starts here. Add a song above.</p>}</div><div className="import-export"><button onClick={exportLibrary}>Export JSON ↓</button><label className="import-label">Import JSON ↑<textarea value={libraryText} onChange={(e) => setLibraryText(e.target.value)} placeholder="Paste an exported song library…" /><button className="small-import" onClick={importLibrary}>Import</button></label></div></>}
+      {modal === 'custom' && <><div className="library-tabs"><button className={libraryTab === 'library' ? 'selected' : ''} onClick={() => setLibraryTab('library')}>My songs</button><button className={libraryTab === 'bulk' ? 'selected' : ''} onClick={() => setLibraryTab('bulk')}>Bulk Paste</button></div>{libraryTab === 'bulk' && <div className="bulk-paste"><p className="modal-desc">Paste one <b>Artist - Song Title</b> per line. Heardle matches names against verified playable catalog videos.</p><label>GENRE TAG<input value={bulkGenre} onChange={(e) => setBulkGenre(e.target.value)} /></label><textarea value={bulkText} onChange={(e) => { setBulkText(e.target.value); setBulkMatches([]) }} placeholder={'Ben&Ben - Leaves\nEraserheads - With a Smile'} /><button className="primary modal-primary" onClick={importBulkMatches}>Match verified songs</button>{bulkMatches.length > 0 && <div className="bulk-results">{bulkMatches.map((item, index) => <div key={`${item.id}-${index}`}><b>{item.title}</b><small>{item.artist} · {item.genre} · verified playable</small></div>)}</div>}</div>}<div style={{ display: libraryTab === 'library' ? 'contents' : 'none' }}><p className="modal-desc">Add songs from YouTube. Your library lives in this browser and can travel as a JSON file.</p><div className="form-grid"><label className="full">YOUTUBE URL<input value={customInput.url} onChange={(e) => handleCustomUrlChange(e.target.value)} placeholder="https://youtu.be/…" /></label><label>SONG TITLE<input value={customInput.title} onChange={(e) => setCustomInput({ ...customInput, title: e.target.value })} placeholder="Song title" /></label><label>ARTIST<input value={customInput.artist} onChange={(e) => setCustomInput({ ...customInput, artist: e.target.value })} placeholder="Artist" /></label><label>GENRE<input value={customInput.genre} onChange={(e) => setCustomInput({ ...customInput, genre: e.target.value })} /></label><label>START AT (SECONDS)<input type="number" min="0" step="0.1" value={customInput.startSeconds} onChange={(e) => setCustomInput({ ...customInput, startSeconds: e.target.value })} /></label></div><button className="primary modal-primary" onClick={addCustom}><Plus size={15} /> Add song</button><div className="library-list">{customSongs.length ? customSongs.map((item) => <div className="library-item" key={item.id}><span className="song-mini"><Music2 size={15} /></span><span><b>{item.title}</b><small>{item.artist} · {item.genre}</small></span><button title="Create a challenge from this song" onClick={() => createFromSong(item)}><Copy size={14} /></button><button title="Delete song" onClick={() => { const next = customSongs.filter((candidate) => candidate.id !== item.id); setCustomSongs(next); saveCustomSongs(next) }}><X size={15} /></button></div>) : <p className="empty-state">Your collection starts here. Add a song above.</p>}</div><div className="import-export"><button onClick={exportLibrary}>Export JSON ↓</button><label className="import-label">Import JSON ↑<textarea value={libraryText} onChange={(e) => setLibraryText(e.target.value)} placeholder="Paste an exported song library…" /><button className="small-import" onClick={importLibrary}>Import</button></label></div></div></>}
 
       {modal === 'challenge' && <><p className="modal-desc">Make a custom mystery song and share the link. Your friend gets the same six guesses.</p><div className="form-grid"><label className="full">YOUTUBE URL<input value={challengeInput.url} onChange={(e) => handleChallengeUrlChange(e.target.value)} placeholder="YouTube URL or 11-character video ID" /></label><label>SONG TITLE<input value={challengeInput.title} onChange={(e) => setChallengeInput({ ...challengeInput, title: e.target.value })} placeholder="Keep this secret!" /></label><label>ARTIST<input value={challengeInput.artist} onChange={(e) => setChallengeInput({ ...challengeInput, artist: e.target.value })} placeholder="Artist" /></label><label className="full">START AT (SECONDS)<input type="number" min="0" value={challengeInput.startSeconds} onChange={(e) => setChallengeInput({ ...challengeInput, startSeconds: e.target.value })} /></label></div><button className="primary modal-primary" onClick={createChallenge}><Copy size={15} /> Copy challenge link</button><div className="challenge-picker"><p>Or pick any track from the catalog to challenge a friend</p><input className="catalog-search" value={challengeSearch} onChange={(e) => setChallengeSearch(e.target.value)} placeholder="Search by song or artist…" /><div>{(challengeSearch ? searchSongs(challengeSearch, songs) : songs.slice(0, 12)).map((item) => <button key={item.id} onClick={() => createFromSong(item)}><span>{item.title}<small>{item.artist} · {item.genre}</small></span><Copy size={13} /></button>)}</div></div></>}
       {modal === 'help' && <div className="help-copy"><div><b>01</b><span><strong>Listen close.</strong><small>Tap play to hear a short clip. Every replay starts at the same spot.</small></span></div><div><b>02</b><span><strong>Take a guess.</strong><small>Guess the song title or artist. A wrong guess unlocks a longer clip.</small></span></div><div><b>03</b><span><strong>Keep it going.</strong><small>Six chances, then reveal. Hit next song to play forever.</small></span></div><div><b>04</b><span><strong>Make it yours.</strong><small>Mix genres, add your own tracks, or send a friend a challenge link.</small></span></div></div>}

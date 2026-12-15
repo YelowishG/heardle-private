@@ -1,0 +1,35 @@
+name: Import YouTube playlist
+
+on:
+  workflow_dispatch:
+    inputs:
+      playlist_url:
+        description: Public YouTube playlist URL or playlist ID
+        required: true
+        type: string
+      genre:
+        description: Genre tag for imported songs
+        required: true
+        default: OPM
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Import playlist and push catalog
+        env:
+          PLAYLIST_URL: ${{ inputs.playlist_url }}
+          GENRE: ${{ inputs.genre }}
+        run: node scripts/import-playlist.mjs "$PLAYLIST_URL" "$GENRE"
